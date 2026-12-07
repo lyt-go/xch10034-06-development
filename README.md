@@ -16,9 +16,13 @@
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/voucher.py   检疫凭证本库位领用批准单接口（/api/voucher/*）
+│   ├── app/services/voucher_requisition.py
+│   │                              凭证本领用：库位余量、分库扣账、并发与幂等、归还对账
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
 │   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   ├── app/store.py          内存数据仓库、凭证本专用表与示例数据
+│   └── tests/                凭证批准单端到端与并发压力测试
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -75,3 +79,25 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 检疫凭证本库位领用批准单
+
+检疫监督页面提供「办公室空白检疫凭证本审核纸本领用」入口（`/voucher-requisition`）。
+凭证本按主库 `MAIN`、备用库 `BACKUP` 独立建账，初始各 10 本、每库保留余量 4 本。
+
+- 经办提交领用申请 → 签发仓管审批生成库位领用批准单，批准单只对所列地点和凭证本数有效；
+- 审批与出库都校验 `在库 - 保留余量 - 在途占用 ≥ 本数`，主库/备用库分别扣账，
+  已批准未签领部分计入在途占用且只计算一次（批准重送、部分签领不重复占用）；
+- 出库确认在 `BEGIN IMMEDIATE` 事务内串行执行，两席同时确认不会让任一库跌破保留余量；
+- `X-Request-Id`/`request_id` 幂等：同号重放返回首次回执，扫码重试不重复扣账；
+- 归还从批准单详情页登记，沿原批准单原库位行对账并记录归还位置；
+- 改派只换责任归属，历史打印凭证与已签领/归还台账不作废（有打印凭证时拒绝改派）。
+
+测试（脚本自动为两个套件分别启动专用干净库并在结束后停服）：
+
+```bash
+backend/tests/run_voucher_tests.sh
+# 也可分别手动运行（服务须用独立 WORKBENCH_DB 启动）：
+#   backend/.venv/bin/python -I backend/tests/test_voucher_flow.py http://127.0.0.1:8020
+#   backend/.venv/bin/python -I backend/tests/test_voucher_concurrency.py http://127.0.0.1:8020
+```

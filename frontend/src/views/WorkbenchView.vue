@@ -4,6 +4,14 @@
       <div>
         <h2>{{ meta.name }}</h2>
         <p class="page-desc">{{ meta.desc }}</p>
+        <RouterLink
+          v-if="moduleKey === 'quarantine_check'"
+          class="voucher-entry"
+          data-testid="voucher-entry"
+          to="/voucher-requisition"
+        >
+          办公室空白检疫凭证本审核纸本领用 → 库位领用批准单
+        </RouterLink>
       </div>
       <div class="page-actions">
         <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">

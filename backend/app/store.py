@@ -2,12 +2,19 @@
 
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import sqlite3
 
 from app.seed import SEED_ROWS
+
+# 凭证本库位初始台账：主库/备用库各 10 本，每个库保留余量 4 本。
+VOUCHER_LOCATION_SEED = [
+    ("MAIN", "主库", 10, 4),
+    ("BACKUP", "备用库", 10, 4),
+]
 
 
 class Store:
@@ -26,6 +33,99 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            self._init_voucher_tables(db)
+
+    # ── 检疫凭证本库位领用批准单专用表 ──
+    def _init_voucher_tables(self, db: sqlite3.Connection) -> None:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voucher_locations (
+                code TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                on_hand INTEGER NOT NULL,
+                reserve_qty INTEGER NOT NULL
+            )
+            """
+        )
+        db.executemany(
+            "INSERT OR IGNORE INTO voucher_locations VALUES (?,?,?,?)",
+            VOUCHER_LOCATION_SEED,
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voucher_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                status TEXT NOT NULL,
+                applicant TEXT NOT NULL,
+                district TEXT NOT NULL,
+                request_qty INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                approved_at TEXT,
+                lines TEXT NOT NULL,
+                ledger TEXT NOT NULL,
+                printed TEXT NOT NULL,
+                idem_key TEXT
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS voucher_idem (
+                request_id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL,
+                response TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+    @contextmanager
+    def voucher_tx(self):
+        """凭证本专用写事务：BEGIN IMMEDIATE 让并发出库确认在数据库层串行化。"""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    @staticmethod
+    def voucher_locations(db: sqlite3.Connection) -> list[dict]:
+        rows = db.execute(
+            "SELECT code, name, on_hand, reserve_qty FROM voucher_locations ORDER BY code"
+        ).fetchall()
+        return [
+            {"code": code, "name": name, "on_hand": on_hand, "reserve_qty": reserve_qty}
+            for code, name, on_hand, reserve_qty in rows
+        ]
+
+    @staticmethod
+    def voucher_orders(db: sqlite3.Connection) -> list[dict]:
+        rows = db.execute(
+            """
+            SELECT id, status, applicant, district, request_qty, created_at, approved_at,
+                   lines, ledger, printed, idem_key
+            FROM voucher_orders ORDER BY id
+            """
+        ).fetchall()
+        return [
+            {
+                "id": oid,
+                "status": status,
+                "applicant": applicant,
+                "district": district,
+                "request_qty": request_qty,
+                "created_at": created_at,
+                "approved_at": approved_at,
+                "lines": json.loads(lines),
+                "ledger": json.loads(ledger),
+                "printed": json.loads(printed),
+                "idem_key": idem_key,
+            }
+            for oid, status, applicant, district, request_qty, created_at, approved_at,
+            lines, ledger, printed, idem_key in rows
+        ]
+
+    @staticmethod
+    def now_text() -> str:
+        return datetime.now().isoformat(timespec="seconds")
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
